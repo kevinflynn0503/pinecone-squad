@@ -4330,6 +4330,19 @@ const Tables=(()=>{
      return resBody
    }finally{clearTimeout(timer)}
  }
+ // Only requests which are safe to repeat may retry once. A revoked sharing
+ // preference, navigation to another board, an offline device or 4xx stops it.
+ async function withRetry(path,data,stillRelevant){
+   const issued=epoch;
+   try{return await api(path,data)}
+   catch(error){
+     const code=codeOf(error);
+     if(code&&code!==408&&code<500||navigator.onLine===false||!stillRelevant())throw error;
+     await new Promise(resolve=>setTimeout(resolve,420));
+     if(epoch!==issued||navigator.onLine===false||!stillRelevant())throw error;
+     return api(path,data)
+   }
+ }
  function status(s){
    if(!s?.passed)return L('守住第一波后才能上榜。','Clear wave 1 to rank.');
    const l=s.ladder;
@@ -4345,7 +4358,7 @@ const Tables=(()=>{
    const oldEpoch=epoch;
    if(task===s)return;task=s;
    try{
-     const info=await api('start',{seed:s.seed,avatar:s.avatar});
+     const info=await withRetry('start',{seed:s.seed,avatar:s.avatar},()=>shared()&&game===s&&!s.done&&s.t<=80);
      if(oldEpoch!==epoch||!shared()||!ticketOK(info.ticket))return;
      s.ladder={ticket:info.ticket,day:info.day,sent:0,queued:0};
      if(game===s)checkpoint();
@@ -4375,13 +4388,13 @@ const Tables=(()=>{
  function flush(){
    if(ongoing)return ongoing;
    if(!shared()||!backlog.length)return Promise.resolve();
-   const oldEpoch=epoch;
+   const oldEpoch=epoch,batch=backlog.slice();
    ongoing=(async()=>{
-     for(const entry of [...backlog]){
+     for(const entry of batch){
        if(!shared()||epoch!==oldEpoch)return;
        const active=()=>game?.ladder?.ticket===entry.ticket?game.ladder:null;
        try{
-         const data=await api('score',{...entry,nick});
+         const data=await withRetry('score',{...entry,nick},()=>shared()&&backlog.includes(entry));
          if(epoch!==oldEpoch||!data.ok)return;
          const a=active();if(a){a.sent=max(a.sent||0,entry.wave);a.error=false}
        }catch(err){
@@ -4392,6 +4405,8 @@ const Tables=(()=>{
      }
    })().catch(()=>{}).finally(()=>{
      ongoing=null;updateStatus();
+     // A new wave can replace an in-flight result. Never strand the replacement.
+     if(shared()&&backlog.some(item=>!batch.includes(item)))setTimeout(flush,0);
      if(game&&!game.done&&game.ladder?.sent&&shared())checkpoint()
    });
    return ongoing
@@ -4409,8 +4424,8 @@ const Tables=(()=>{
    if(selected==='local'){loading=false;return}
    try{
     await flush();
-    if(!shared()&&id!==revision)return;
-    const data=await api('board?scope='+selected+'&page='+pg);
+    if(id!==revision||mode!=='ranks')return;
+    const data=await withRetry('board?scope='+selected+'&page='+pg,null,()=>id===revision&&mode==='ranks');
     if(!boardOK(data,selected,pg))throw Error('invalid response');
     if(id!==revision)return;
     snapshot={...data,at:Date.now()};
@@ -4569,7 +4584,12 @@ const Vault=(()=>{
    let nodes=0;
    function walk(v,d){
     requireOK(++nodes<=220000&&d<18);
-    if(typeof v==='string')requireOK(!/[<>"'&\\\u0000-\u001f]/.test(v)&&v.length<=4096);
+    if(typeof v==='string'){
+      // A queued follow-up's damage owner is e.g. S1>J. This is a game ID,
+      // not markup. Permit that exact grammar; do not relax general text checks.
+      const link=/^[A-Z][1-8]>[A-Z]$/.test(v)&&Object.hasOwn(G.MOVES,v.slice(0,2))&&G.schoolNames.includes(v[3]);
+      requireOK(link||(!/[<>"'&\\\u0000-\u001f]/.test(v)&&v.length<=4096))
+    }
     if(typeof v==='number')requireOK(Number.isFinite(v)&&Math.abs(v)<=Number.MAX_SAFE_INTEGER);
     if(v&&typeof v==='object'){
      if(Array.isArray(v))requireOK(v.length<5000);
@@ -4601,8 +4621,9 @@ const Vault=(()=>{
    for(const q of s.q)requireOK(typeof q.hp==='bigint'&&q.hp>0n&&q.hp<=q.max&&bounded(q.n0,q.n,120));
    requireOK(Object.values(s.hitlog).every(u=>typeof u==='bigint'));
    for(let a of s.due)requireOK(fam(a.k)&&bounded(a.n,1,200)&&typeof a.power==='bigint'&&a.from&&a.at&&typeof a.owner==='string');
-   if(s.prompt)requireOK(s.prompt.kind==='learn'?s.prompt.cards?.length===3&&s.prompt.cards.every(skill):s.prompt.kind==='gift'&&s.prompt.picks.length<=3&&s.prompt.picks.every(k=>fam(k)||Object.hasOwn(G.GEAR,k)));
-   for(let a of s.pending)requireOK(a.kind==='gift'&&a.picks.length<=3&&a.picks.every(k=>fam(k)||Object.hasOwn(G.GEAR,k)));
+   const gift=a=>a.kind==='gift'&&Array.isArray(a.picks)&&a.picks.length>0&&a.picks.length<=3&&a.picks.every(k=>typeof k==='string'&&(fam(k)||Object.hasOwn(G.GEAR,k)));
+   if(s.prompt)requireOK(s.prompt.kind==='learn'?s.prompt.cards?.length===3&&s.prompt.cards.every(id=>skill(id)&&!s.skills.includes(id)):gift(s.prompt));
+   requireOK(s.pending.every(gift));
    const probe=G.parse(G.stringify(s));
    if(!probe.prompt)G.step(probe);
    return clean(s)

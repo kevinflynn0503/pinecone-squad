@@ -1,6 +1,6 @@
 // Pinecone Squad — cache only this version's single-file game under our scope.
 // Never intercept the ranking service, other projects, or arbitrary resources.
-const revision='3e1e8544a0b9d16dde76648e04b6554240580342c4be24f2f0421e58b159a6ef';
+const revision='6a6abba1ebd1518a62040a6c399cef25b35c2f3e1bb9463cc38972f1e4eed920';
 const tag='pinecone-squad:'+new URL(self.registration.scope).pathname+':';
 const name=tag+revision;
 const index=new URL('index.html',self.registration.scope);
